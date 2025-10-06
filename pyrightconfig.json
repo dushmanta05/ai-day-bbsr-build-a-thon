@@ -1,0 +1,10 @@
+{
+    "venvPath": "./backend/.direnv/",
+    "venv": "python-3.12.3",
+    "include": ["backend"],
+    "executionEnvironments": [
+        {
+            "root": "backend"
+        }
+    ]
+}

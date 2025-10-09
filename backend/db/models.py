@@ -94,6 +94,11 @@ class Document(SQLModel, table=True):
             DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
         )
     )
+    extracted_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    word_count: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    extraction_error: Optional[str] = Field(default=None, sa_column=Column(TEXT, nullable=True))
+    extraction_started_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    extraction_job_id: Optional[str] = Field(default=None, sa_column=Column(String(255), nullable=True))
 
 
 class DocumentChunk(SQLModel, table=True):
@@ -111,7 +116,7 @@ class DocumentChunk(SQLModel, table=True):
     chunk_id: int = Field(sa_column=Column(Integer, nullable=False))
     text: str = Field(sa_column=Column(TEXT, nullable=False))
     embedding: Optional[list[float]] = Field(
-        default=None, sa_column=Column(Vector(768))
+        default=None, sa_column=Column(Vector(384))
     )
     meta: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     created_at: datetime = Field(

@@ -30,6 +30,11 @@ def upgrade() -> None:
     sa.Column('content', sa.TEXT(), nullable=True),
     sa.Column('meta', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('extracted_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('word_count', sa.Integer(), nullable=True),
+    sa.Column('extraction_error', sa.TEXT(), nullable=True),
+    sa.Column('extraction_started_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('extraction_job_id', sa.String(length=255), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     # ### end Alembic commands ###

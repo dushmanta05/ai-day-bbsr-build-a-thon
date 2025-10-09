@@ -1,2 +1,6 @@
+# IDE specific settings
 .vscode/
 .zed
+
+# Temporary files
+.tmp/

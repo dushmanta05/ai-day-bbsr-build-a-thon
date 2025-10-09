@@ -9,6 +9,8 @@ load_dotenv()
 
 import utils.logger
 from api.routes import document as document_router
+from api.routes import chat as chat_router
+from api.routes import llm as llm_router
 
 app = FastAPI()
 
@@ -21,6 +23,8 @@ app.add_middleware(
 )
 
 app.include_router(document_router.router)
+app.include_router(chat_router.router)
+app.include_router(llm_router.router)
 
 
 @app.get("/")

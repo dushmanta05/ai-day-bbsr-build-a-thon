@@ -3,8 +3,12 @@ import logging
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from dotenv import load_dotenv
+
+load_dotenv()
 
 import utils.logger
+from api.routes import document as document_router
 
 app = FastAPI()
 
@@ -15,6 +19,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(document_router.router)
 
 
 @app.get("/")

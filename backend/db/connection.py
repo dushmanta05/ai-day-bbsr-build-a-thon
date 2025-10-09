@@ -12,6 +12,10 @@ def require_env(name: str) -> str:
     return value
 
 
+DATABASE_URL: str = ""
+PSYCOPG_DATABASE_URL: str = ""
+engine = None
+
 try:
     DB_USER = require_env("DB_USER")
     DB_PASSWORD = require_env("DB_PASSWORD")
@@ -28,7 +32,8 @@ try:
     )
 
     engine = create_engine(DATABASE_URL, echo=True)
-except RuntimeError:
+except RuntimeError as e:
+    logging.error(f"Failed to load database environment variables: {e}")
     pass
 
 

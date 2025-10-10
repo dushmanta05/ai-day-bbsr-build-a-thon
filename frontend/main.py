@@ -90,9 +90,23 @@ def chat_with_document(
             response = requests.post(CHAT_URL, json=payload, stream=True, timeout=30)
 
             if response.status_code != 200:
-                yield False, {
-                    "error": f"Chat request failed with status {response.status_code}: {response.text}"
-                }, ""
+                if response.status_code == 500:
+                    try:
+                        error_data = response.json()
+                        if "detail" in error_data:
+                            yield False, {"response": error_data["detail"]}, ""
+                        else:
+                            yield False, {
+                                "error": f"Server error: {response.status_code}"
+                            }, ""
+                    except:
+                        yield False, {
+                            "response": "Sorry, I couldn't process your request. Please try again."
+                        }, ""
+                else:
+                    yield False, {
+                        "error": f"Chat request failed with status {response.status_code}: {response.text}"
+                    }, ""
                 return
 
             full_response = ""
@@ -122,9 +136,23 @@ def chat_with_document(
                 data = response.json()
                 yield True, data, data.get("response", "")
             else:
-                yield False, {
-                    "error": f"Chat request failed with status {response.status_code}: {response.text}"
-                }, ""
+                if response.status_code == 500:
+                    try:
+                        error_data = response.json()
+                        if "detail" in error_data:
+                            yield False, {"response": error_data["detail"]}, ""
+                        else:
+                            yield False, {
+                                "response": "Sorry, I couldn't process your request. Please try again."
+                            }, ""
+                    except:
+                        yield False, {
+                            "response": "Sorry, I couldn't process your request. Please try again."
+                        }, ""
+                else:
+                    yield False, {
+                        "error": f"Chat request failed with status {response.status_code}: {response.text}"
+                    }, ""
 
     except Exception as e:
         yield False, {"error": str(e)}, ""
@@ -212,7 +240,7 @@ def main():
 
         uploaded_files = st.file_uploader(
             "Choose documents to upload",
-            type=["pdf", "txt", "docx", "doc"],
+            type=["pdf", "txt", "docx", "doc", "md", "markdown"],
             accept_multiple_files=True,
         )
 
@@ -304,15 +332,34 @@ def main():
                         break
                 else:
                     error_detail = response_data.get("error", "Unknown error")
-                    st.error(f"Error: {error_detail}")
-                    if "Error processing chat" in error_detail:
-                        full_response = (
-                            "Sorry, I couldn't process your request. Please try again."
-                        )
+
+                    if (
+                        isinstance(error_detail, str)
+                        and "status 500" in error_detail
+                        and "detail" in error_detail
+                    ):
+                        try:
+                            import re
+
+                            detail_match = re.search(
+                                r'"detail":\s*"([^"]+)"', error_detail
+                            )
+                            if detail_match:
+                                full_response = detail_match.group(1)
+                            else:
+                                full_response = "Sorry, I couldn't process your request. Please try again."
+                        except:
+                            full_response = "Sorry, I couldn't process your request. Please try again."
                     else:
-                        full_response = (
-                            "Sorry, I couldn't generate a response. Please try again."
-                        )
+                        if isinstance(
+                            response_data.get("response", ""), str
+                        ) and "couldn't process your request" in response_data.get(
+                            "response", ""
+                        ):
+                            full_response = response_data["response"]
+                        else:
+                            full_response = "Sorry, I couldn't process your request. Please try again."
+
                     message_placeholder.markdown(full_response)
                     break
 

@@ -30,10 +30,12 @@ async def upload_and_process_document(
         with open(file_path, "wb") as buffer:
             buffer.write(await file.read())
 
+        content_type = file.content_type or "text/plain"
+
         session = next(get_session())
         document = Document(
             name=file.filename,
-            type=file.content_type,
+            type=content_type,
             extraction_status=ExtractionStatus.PENDING,
             path=file_path,
         )

@@ -9,7 +9,7 @@ from services.llm.service import LLMService
 from services.llm.config import get_llm_config
 from services.query_processor import QueryProcessor
 from fastapi.responses import StreamingResponse
-import httpx
+import logging
 import json
 import uuid
 
@@ -129,136 +129,6 @@ def get_llm_service():
     return service
 
 
-@router.post("/validate-key")
-async def validate_openrouter_key():
-    """
-    Test OpenRouter API key by making a simple request to their API
-    """
-
-    config = get_llm_config()
-    if not config.OPENROUTER_API_KEY:
-        raise HTTPException(status_code=400, detail="No OpenRouter API key found")
-
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                "https://openrouter.ai/api/v1/models",
-                headers={
-                    "Authorization": f"Bearer {config.OPENROUTER_API_KEY}",
-                    "HTTP-Referer": "http://localhost:8010",
-                    "X-Title": "Oddoc",
-                },
-                timeout=10.0,
-            )
-
-            if response.status_code == 200:
-                models = response.json()
-                available_free_models = [
-                    model["id"]
-                    for model in models.get("data", [])
-                    if ":free" in model["id"]
-                    or model.get("pricing", {}).get("prompt", "0") == "0"
-                ][:10]
-
-                return {
-                    "status": "valid",
-                    "key_format": "correct",
-                    "api_accessible": True,
-                    "available_free_models": available_free_models,
-                    "current_model": config.DEFAULT_MODEL,
-                    "model_available": config.DEFAULT_MODEL
-                    in [m["id"] for m in models.get("data", [])],
-                }
-            else:
-                return {
-                    "status": "invalid",
-                    "error": f"HTTP {response.status_code}: {response.text}",
-                    "key_format": (
-                        "correct"
-                        if config.OPENROUTER_API_KEY.startswith("sk-or-")
-                        else "incorrect"
-                    ),
-                }
-
-    except Exception as e:
-        return {
-            "status": "error",
-            "error": str(e),
-            "key_format": (
-                "correct"
-                if config.OPENROUTER_API_KEY.startswith("sk-or-")
-                else "incorrect"
-            ),
-        }
-
-
-@router.get("/health")
-async def check_llm_health(llm_service: LLMService = Depends(get_llm_service)):
-    """
-    Check if LLM service is properly configured and ready to use
-    """
-    is_ready, error_msg = llm_service.is_ready()
-
-    if is_ready:
-        return {
-            "status": "healthy",
-            "provider": llm_service.active_provider,
-            "model": llm_service.config.DEFAULT_MODEL,
-            "message": "LLM service is ready",
-        }
-    else:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": "unhealthy",
-                "provider": llm_service.active_provider,
-                "model": llm_service.config.DEFAULT_MODEL,
-                "error": error_msg,
-                "message": "LLM service is not properly configured",
-            },
-        )
-
-
-@router.post("/test")
-async def test_llm_connection(llm_service: LLMService = Depends(get_llm_service)):
-    """
-    Test the LLM connection with a simple prompt
-    """
-    is_ready, error_msg = llm_service.is_ready()
-    if not is_ready:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": "error",
-                "error": error_msg,
-                "message": "LLM service is not properly configured",
-            },
-        )
-
-    try:
-        test_prompt = "Say 'Hello, I am working correctly!' in a friendly way."
-        response = await llm_service.generate_response(test_prompt)
-
-        return {
-            "status": "success",
-            "provider": llm_service.active_provider,
-            "model": llm_service.config.DEFAULT_MODEL,
-            "test_response": response,
-            "message": "LLM connection test successful",
-        }
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "status": "error",
-                "provider": llm_service.active_provider,
-                "model": llm_service.config.DEFAULT_MODEL,
-                "error": str(e),
-                "message": "LLM connection test failed",
-            },
-        )
-
-
 def _get_conversational_response(message: str) -> str:
     """Generates a response for conversational queries."""
     message_lower = message.lower().strip()
@@ -370,8 +240,23 @@ async def chat_with_context(
                 raise HTTPException(status_code=400, detail="Invalid chat_id format")
 
         if not chat:
+            final_user_id = user_id
+            if user_id:
+                from db.models import User
+
+                existing_user = session.get(User, user_id)
+                if not existing_user:
+                    temp_user = User(
+                        id=user_id,
+                        name="Anonymous User",
+                        email=f"anon_{user_id}@example.com",
+                        password="",
+                    )
+                    session.add(temp_user)
+                    session.commit()
+
             chat = Chat(
-                user_id=user_id,
+                user_id=final_user_id,
                 title="New Conversation",
             )
             session.add(chat)
@@ -435,7 +320,7 @@ async def chat_with_context(
             )
 
         if not query_analysis["should_search"]:
-            response_text = "I'm not confident I have relevant information to answer your question. The query doesn't seem to match the things I was trained on. Could you try rephrasing your question?"
+            response_text = "Sorry, couldn't find any related content from your documents. Could you try rephrasing your question or ask about something related to your uploaded documents?"
             meta = {
                 "confidence": query_analysis["confidence"],
                 "reason": "low_confidence",
@@ -613,4 +498,9 @@ async def chat_with_context(
                 )
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing chat: {str(e)}")
+
+        logging.error(f"Error processing chat: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Sorry, I couldn't process your request. Please try again.",
+        )

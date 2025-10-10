@@ -129,7 +129,7 @@ class DocumentChunk(SQLModel, table=True):
     chunk_id: int = Field(sa_column=Column(Integer, nullable=False))
     text: str = Field(sa_column=Column(TEXT, nullable=False))
     embedding: Optional[list[float]] = Field(
-        default=None, sa_column=Column(Vector(384))
+        default=None, sa_column=Column(Vector(768))
     )
     meta: Optional[dict[str, Any]] = Field(
         default=None, sa_column=Column(JSONB, nullable=True)

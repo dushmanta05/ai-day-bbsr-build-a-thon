@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column("chunk_id", sa.Integer(), nullable=False),
         sa.Column("text", sa.TEXT(), nullable=False),
         sa.Column(
-            "embedding", pgvector.sqlalchemy.vector.VECTOR(dim=384), nullable=True
+            "embedding", pgvector.sqlalchemy.vector.VECTOR(dim=768), nullable=True
         ),
         sa.Column("meta", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),

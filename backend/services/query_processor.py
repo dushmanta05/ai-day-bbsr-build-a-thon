@@ -34,7 +34,7 @@ class QueryProcessor:
             "intent": intent,
             "confidence": confidence,
             "expansions_used": expansions,
-            "should_search": confidence > 0.3,
+            "should_search": confidence > 0.2,
         }
 
     def _is_conversational(self, text: str) -> bool:
@@ -182,7 +182,7 @@ class QueryProcessor:
             return []
 
     def _extract_key_terms(self, query: str) -> List[str]:
-        """Extract meaningful terms from query."""
+        """Extract meaningful terms from query - supports both English and Odia."""
 
         stop_words = {
             "the",
@@ -221,13 +221,26 @@ class QueryProcessor:
             "those",
         }
 
-        words = re.findall(r"\b[a-zA-Z]{3,}\b", query.lower())
+        english_words = re.findall(r"\b[a-zA-Z]{3,}\b", query.lower())
 
-        meaningful_words = [
-            word for word in words if word not in stop_words and len(word) > 2
+        odia_words = re.findall(r"[\u0B00-\u0B7F]+", query)
+
+        meaningful_english = [
+            word for word in english_words if word not in stop_words and len(word) > 2
         ]
 
-        return sorted(meaningful_words, key=len, reverse=True)
+        meaningful_odia = []
+        for word in odia_words:
+            clean_word = re.sub(
+                r"[।।\u0B66-\u0B6F\u0B01\u0B02\u0B03\u0B0C\u0B3C\u0B62\u0B63\u0B70\u0B71\u0B72-\u0B77]",
+                "",
+                word,
+            )
+            if len(clean_word) > 1:
+                meaningful_odia.append(clean_word)
+
+        all_meaningful = meaningful_english + meaningful_odia
+        return sorted(all_meaningful, key=len, reverse=True)
 
     def _extract_entities(self, content: str) -> List[str]:
         """Simple entity extraction from content."""
@@ -260,6 +273,7 @@ class QueryProcessor:
     def _calculate_confidence(self, query: str) -> float:
         """
         Calculate confidence that we can answer this query based on content.
+        Supports both English and Odia text.
 
         Args:
             query: The user's query string
@@ -268,6 +282,8 @@ class QueryProcessor:
             key_terms = self._extract_key_terms(query)
 
             if not key_terms:
+                if len(query.strip()) > 0:
+                    return 0.5
                 return 0.2
 
             matches = 0
@@ -278,22 +294,24 @@ class QueryProcessor:
                     SELECT COUNT(*) as count
                     FROM document_chunks
                     WHERE
-                        LOWER(content) LIKE :term_pattern
-                        OR LOWER(meta->>'topic') LIKE :term_pattern
-                        OR LOWER(meta->>'keywords') LIKE :term_pattern
+                        content ILIKE :term_pattern
+                        OR LOWER(content) LIKE LOWER(:term_pattern_exact)
+                        OR LOWER(meta->>'topic') LIKE LOWER(:term_pattern_exact)
+                        OR LOWER(meta->>'keywords') LIKE LOWER(:term_pattern_exact)
                 """
                 result = self.session.execute(
-                    text(sql_query), {"term_pattern": f"%{term}%"}
+                    text(sql_query),
+                    {"term_pattern": f"%{term}%", "term_pattern_exact": f"%{term}%"},
                 ).scalar_one()
 
                 if result > 0:
                     matches += 1
 
             if total_terms == 0:
-                return 0.2
+                return 0.5
 
             confidence = matches / total_terms
-            return min(confidence + 0.1, 0.9)
+            return min(confidence + 0.2, 0.9)
 
         except Exception:
-            return 0.2
+            return 0.5

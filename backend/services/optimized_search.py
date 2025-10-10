@@ -2,6 +2,7 @@ import uuid
 from typing import List, Optional, Dict, Any
 from sqlmodel import Session, text
 from services.embedding_service import create_embedding_for_text
+import re
 
 
 class SearchResult:
@@ -497,7 +498,7 @@ class OptimizedSearchService:
                         )
                     )
 
-            except Exception:
+            except Exception as e:
                 continue
 
         seen_chunks = set()

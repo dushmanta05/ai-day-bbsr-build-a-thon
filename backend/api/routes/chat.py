@@ -27,11 +27,11 @@ def expand_query_dynamically(query: str, session: Session) -> str:
     try:
         sql_query = """
             SELECT DISTINCT
-                content,
+                text,
                 meta->>'keywords' as keywords,
                 meta->>'topic' as topic
             FROM document_chunks
-            WHERE LOWER(content) LIKE :query_pattern
+            WHERE LOWER(text) LIKE :query_pattern
             OR LOWER(meta->>'topic') LIKE :query_pattern
             OR LOWER(meta->>'keywords') LIKE :query_pattern
             LIMIT 5
@@ -56,8 +56,8 @@ def expand_query_dynamically(query: str, session: Session) -> str:
             if row.topic:
                 related_terms.add(row.topic)
 
-            if row.content:
-                words = row.content.split()
+            if row.text:
+                words = row.text.split()
                 for word in words:
                     if word[0].isupper() and len(word) > 3 and word.isalpha():
                         related_terms.add(word)
@@ -99,7 +99,7 @@ class ChatInput(BaseModel):
     chat_id: Optional[str] = None
     user_id: Optional[str] = "c3aefb1f-67f2-41a4-97a7-1acb9b4d6c83"
     max_context_chunks: int = 8
-    similarity_threshold: float = 0.6
+    similarity_threshold: float = 0.4
     stream: bool = True
     document_filters: Optional[Dict[str, Any]] = None
     output_language: OutputLanguage = OutputLanguage.get_default()
@@ -170,33 +170,53 @@ def _handle_simple_response(
     if chunk_ids is None:
         chunk_ids = []
 
-    if save_to_db:
-        chat_message = ChatMessage(
-            chat_id=chat.id,
-            user_message=chat_input.message,
-            response=response_text,
-            chunk_ids=chunk_ids,
-            meta=meta,
-        )
-        session.add(chat_message)
-        session.commit()
+    chat_id_str = ""
+    if chat_input.chat_id:
+        chat_id_str = chat_input.chat_id
+    else:
+        try:
+            if chat and hasattr(chat, "id"):
+                chat_id_str = str(chat.id)
+            else:
+                chat_id_str = str(uuid.uuid4())
+        except:
+            chat_id_str = str(uuid.uuid4())
+
+    if save_to_db and chat_id_str:
+        try:
+            chat_message = ChatMessage(
+                chat_id=uuid.UUID(chat_id_str),
+                user_message=chat_input.message,
+                response=response_text,
+                chunk_ids=chunk_ids,
+                meta=meta,
+            )
+            session.add(chat_message)
+            session.commit()
+        except Exception as e:
+            logging.warning(f"Failed to save chat message to DB: {e}")
+            try:
+                session.rollback()
+            except:
+                pass
+            save_to_db = False
 
     if chat_input.stream:
 
         async def stream_simple():
             response_dict = StreamingChatResponse(
-                chat_id=str(chat.id),
+                chat_id=chat_id_str,
                 text=response_text,
                 chunk_number=1,
                 finished=True,
-            ).dict()
+            ).model_dump()
 
             yield json.dumps(response_dict) + "\n"
 
         return StreamingResponse(stream_simple(), media_type="application/x-ndjson")
     else:
         return ChatResponse(
-            chat_id=str(chat.id),
+            chat_id=chat_id_str,
             response=response_text,
             context_used=[],
             search_metadata=meta,
@@ -305,9 +325,11 @@ async def chat_with_context(
             )
 
         query_processor = QueryProcessor(session)
+        logging.info(f"Processing query: {chat_input.message}")
         query_analysis = query_processor.process_query(
             chat_input.message,
         )
+        logging.info(f"Query analysis: {query_analysis}")
 
         if query_analysis["intent"] == "conversation":
             response_text = _get_conversational_response(chat_input.message)
@@ -340,13 +362,42 @@ async def chat_with_context(
         filters = chat_input.document_filters or {}
         expanded_query = query_analysis["expanded_query"]
 
-        search_results, search_metadata = search_service.find_similar_with_fallback(
-            query=expanded_query,
-            max_chunks=chat_input.max_context_chunks,
-            similarity_threshold=chat_input.similarity_threshold,
-            fallback_threshold=0.4,
-            document_filters=filters,
-        )
+        logging.info(f"Searching with query: {expanded_query}")
+        logging.info(f"Similarity threshold: {chat_input.similarity_threshold}")
+
+        try:
+            search_results, search_metadata = search_service.find_similar_with_fallback(
+                query=expanded_query,
+                max_chunks=chat_input.max_context_chunks,
+                similarity_threshold=chat_input.similarity_threshold,
+                fallback_threshold=0.4,
+                document_filters=filters,
+            )
+        except Exception as search_error:
+            logging.error(f"Search failed, rolling back transaction: {search_error}")
+            try:
+                session.rollback()
+                search_results, search_metadata = (
+                    search_service.find_similar_with_fallback(
+                        query=expanded_query,
+                        max_chunks=chat_input.max_context_chunks,
+                        similarity_threshold=chat_input.similarity_threshold,
+                        fallback_threshold=0.4,
+                        document_filters=filters,
+                    )
+                )
+            except Exception as retry_error:
+                logging.error(f"Search retry failed: {retry_error}")
+                error_response = "I'm having trouble searching through the documents right now. Please try again later."
+                return _handle_simple_response(
+                    session,
+                    chat,
+                    chat_input,
+                    error_response,
+                    {"error": "search_failed", "error_detail": str(retry_error)},
+                    save_to_db=False,
+                )
+        logging.info(f"Found {len(search_results)} search results")
         search_metadata.update(
             {
                 "query_analysis": query_analysis,
@@ -358,14 +409,36 @@ async def chat_with_context(
 
         if not search_results:
             response_text = "I couldn't find any relevant information in your documents to answer this question. While you have documents in the system, they don't seem to contain the information needed. Please try adding more relevant content or rephrasing your question."
-            return _handle_simple_response(
-                session,
-                chat,
-                chat_input,
-                response_text,
-                search_metadata,
-                save_to_db=True,
-            )
+            if chat_input.stream:
+
+                async def stream_no_results():
+                    response_dict = StreamingChatResponse(
+                        chat_id=(
+                            str(chat.id)
+                            if chat and hasattr(chat, "id")
+                            else chat_input.chat_id or str(uuid.uuid4())
+                        ),
+                        text=response_text,
+                        chunk_number=1,
+                        finished=True,
+                    ).model_dump()
+
+                    yield json.dumps(response_dict) + "\n"
+
+                return StreamingResponse(
+                    stream_no_results(), media_type="application/x-ndjson"
+                )
+            else:
+                return ChatResponse(
+                    chat_id=(
+                        str(chat.id)
+                        if chat and hasattr(chat, "id")
+                        else chat_input.chat_id or str(uuid.uuid4())
+                    ),
+                    response=response_text,
+                    context_used=[],
+                    search_metadata=search_metadata,
+                )
 
         context_texts = [result.content for result in search_results]
         chunk_ids = [str(result.id) for result in search_results]
@@ -471,8 +544,6 @@ Please provide a helpful, natural response:"""
                     yield json.dumps(response_data) + "\n"
 
                 except Exception as e:
-                    import logging
-
                     logging.error(f"Error generating streaming response: {str(e)}")
 
                     response_data = {
@@ -511,9 +582,11 @@ Please provide a helpful, natural response:"""
                     search_metadata=search_metadata,
                 )
             except Exception as e:
-                import logging
+                import traceback
 
+                error_trace = traceback.format_exc()
                 logging.error(f"Error generating non-streaming response: {str(e)}")
+                logging.error(f"Non-streaming error traceback: {error_trace}")
 
                 return ChatResponse(
                     chat_id=str(chat.id),
@@ -523,9 +596,38 @@ Please provide a helpful, natural response:"""
                 )
 
     except Exception as e:
+        import traceback
 
+        error_trace = traceback.format_exc()
         logging.error(f"Error processing chat: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail="Sorry, I couldn't process your request. Please try again.",
-        )
+        logging.error(f"Full traceback: {error_trace}")
+        logging.error(f"Query: {chat_input.message}")
+        logging.error(f"Chat ID: {chat_input.chat_id}")
+        logging.error(f"Output Language: {chat_input.output_language}")
+
+        try:
+            session.rollback()
+        except:
+            pass
+
+        error_response = "Sorry, I couldn't process your request. Please try again."
+
+        if chat_input.stream:
+
+            async def stream_error():
+                response_dict = StreamingChatResponse(
+                    chat_id=chat_input.chat_id or str(uuid.uuid4()),
+                    text=error_response,
+                    chunk_number=1,
+                    finished=True,
+                ).dict()
+                yield json.dumps(response_dict) + "\n"
+
+            return StreamingResponse(stream_error(), media_type="application/x-ndjson")
+        else:
+            return ChatResponse(
+                chat_id=chat_input.chat_id or str(uuid.uuid4()),
+                response=error_response,
+                context_used=[],
+                search_metadata={"error": "general_error", "error_detail": str(e)},
+            )

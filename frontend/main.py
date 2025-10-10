@@ -82,7 +82,7 @@ def chat_with_document(
             "user_id": user_id,
             "stream": stream,
             "max_context_chunks": 8,
-            "similarity_threshold": 0.6,
+            "similarity_threshold": 0.4,
             "output_language": output_language,
         }
 

@@ -11,14 +11,14 @@ class SearchResult:
     def __init__(
         self,
         id: uuid.UUID,
-        content: str,
+        text: str,
         similarity: float,
         chunk_id: int,
         document_id: uuid.UUID,
         meta: Optional[Dict] = None,
     ):
         self.id = id
-        self.content = content
+        self.text = text
         self.similarity = similarity
         self.chunk_id = chunk_id
         self.document_id = document_id
@@ -43,7 +43,7 @@ class OptimizedSearchService:
         try:
             sql_query = """
                 SELECT
-                    content,
+                    text,
                     meta->>'topic' as topic,
                     meta->>'category' as category,
                     meta->>'keywords' as keywords
@@ -70,8 +70,8 @@ class OptimizedSearchService:
                     keywords = [kw.strip().lower() for kw in row.keywords.split(",")]
                     domains["concepts"].update(keywords)
 
-                if row.content:
-                    words = row.content.split()
+                if row.text:
+                    words = row.text.split()
                     for i, word in enumerate(words):
                         if word[0].isupper() and len(word) > 3 and word.isalpha():
                             domains["entities"].add(word.lower())
@@ -127,7 +127,7 @@ class OptimizedSearchService:
         sql_query = f"""
             SELECT
                 id,
-                content,
+                text,
                 1 - (embedding <=> '{vector_str}'::vector) as similarity,
                 chunk_id,
                 document_id,
@@ -151,14 +151,21 @@ class OptimizedSearchService:
             LIMIT {max_chunks}
         """
 
-        result = self.session.execute(text(sql_query))
+        try:
+            result = self.session.execute(text(sql_query))
+        except Exception as e:
+            try:
+                self.session.rollback()
+            except:
+                pass
+            raise e
 
         search_results = []
         for row in result:
             search_results.append(
                 SearchResult(
                     id=row.id,
-                    content=row.content,
+                    content=row.text,
                     similarity=row.similarity,
                     chunk_id=row.chunk_id,
                     document_id=row.document_id,
@@ -187,9 +194,18 @@ class OptimizedSearchService:
         Returns:
             Tuple of (search_results, metadata)
         """
-        results = self.find_similar_chunks(
-            query, max_chunks, similarity_threshold, document_filters
-        )
+        try:
+            results = self.find_similar_chunks(
+                query, max_chunks, similarity_threshold, document_filters
+            )
+        except Exception:
+            try:
+                self.session.rollback()
+                results = self.find_similar_chunks(
+                    query, max_chunks, similarity_threshold, document_filters
+                )
+            except Exception:
+                results = []
 
         metadata = {
             "original_threshold": similarity_threshold,
@@ -199,22 +215,30 @@ class OptimizedSearchService:
         }
 
         if not results and fallback_threshold < similarity_threshold:
-            results = self.find_similar_chunks(
-                query, max_chunks, fallback_threshold, document_filters
-            )
-            metadata.update(
-                {
-                    "fallback_used": True,
-                    "fallback_threshold": fallback_threshold,
-                    "results_found": len(results),
-                }
-            )
+            try:
+                results = self.find_similar_chunks(
+                    query, max_chunks, fallback_threshold, document_filters
+                )
+                metadata.update(
+                    {
+                        "fallback_used": True,
+                        "fallback_threshold": fallback_threshold,
+                        "results_found": len(results),
+                    }
+                )
+            except Exception:
+                pass
 
         if not results and self._should_use_keyword_fallback(query):
-            results = self.keyword_search_fallback(query, max_chunks, document_filters)
-            metadata.update(
-                {"keyword_fallback_used": True, "results_found": len(results)}
-            )
+            try:
+                results = self.keyword_search_fallback(
+                    query, max_chunks, document_filters
+                )
+                metadata.update(
+                    {"keyword_fallback_used": True, "results_found": len(results)}
+                )
+            except Exception:
+                metadata["error"] = "all_search_strategies_failed"
 
         return results, metadata
 
@@ -252,7 +276,7 @@ class OptimizedSearchService:
                     dynamic_keywords.update(keywords)
 
             content_sql = """
-                SELECT content FROM document_chunks
+                SELECT text FROM document_chunks
                 ORDER BY chunk_id DESC LIMIT 100
             """
 
@@ -260,7 +284,7 @@ class OptimizedSearchService:
             word_freq = {}
 
             for row in content_result:
-                words = row.content.lower().split()
+                words = row.text.lower().split()
                 for word in words:
                     if (
                         len(word) > 3
@@ -368,7 +392,12 @@ class OptimizedSearchService:
         """
         Intelligent keyword-based search that adapts to your content.
         Uses fuzzy matching and content analysis for better results.
+        Enhanced to handle multilingual content including Odia text.
         """
+        english_words = re.findall(r"\b[a-zA-Z]{3,}\b", query.lower())
+
+        all_odia_elements = re.findall(r"[\u0B00-\u0B7F]+", query)
+
         stop_words = {
             "the",
             "is",
@@ -390,12 +419,23 @@ class OptimizedSearchService:
             "by",
         }
 
-        words = query.lower().split()
         meaningful_keywords = [
             word
-            for word in words
+            for word in english_words
             if len(word) > 3 and word not in stop_words and word.isalpha()
         ]
+
+        for word in all_odia_elements:
+            clean_word = re.sub(
+                r"[।।\u0B66-\u0B6F\u0B01\u0B02\u0B03\u0B0C\u0B3C\u0B62\u0B63\u0B70\u0B71\u0B72-\u0B77]",
+                "",
+                word,
+            )
+            if len(clean_word) > 1:
+                meaningful_keywords.append(clean_word)
+
+        if not meaningful_keywords and query.strip():
+            meaningful_keywords.append(query.strip())
 
         if not meaningful_keywords:
             return []
@@ -404,7 +444,7 @@ class OptimizedSearchService:
 
         exact_conditions = []
         for keyword in meaningful_keywords[:2]:
-            exact_conditions.append(f"LOWER(content) ~ '\b{keyword}\b'")
+            exact_conditions.append(f"LOWER(text) LIKE LOWER('%{keyword}%')")
 
         if exact_conditions:
             search_strategies.append(
@@ -413,7 +453,7 @@ class OptimizedSearchService:
 
         fuzzy_conditions = []
         for keyword in meaningful_keywords[:3]:
-            fuzzy_conditions.append(f"LOWER(content) LIKE '%{keyword}%'")
+            fuzzy_conditions.append(f"LOWER(text) LIKE LOWER('%{keyword}%')")
 
         if fuzzy_conditions:
             search_strategies.append(
@@ -428,9 +468,9 @@ class OptimizedSearchService:
         for keyword in meaningful_keywords:
             meta_conditions.extend(
                 [
-                    f"LOWER(meta->>'topic') LIKE '%{keyword}%'",
-                    f"LOWER(meta->>'keywords') LIKE '%{keyword}%'",
-                    f"LOWER(meta->>'category') LIKE '%{keyword}%'",
+                    f"LOWER(meta->>'topic') LIKE LOWER('%{keyword}%')",
+                    f"LOWER(meta->>'keywords') LIKE LOWER('%{keyword}%')",
+                    f"LOWER(meta->>'category') LIKE LOWER('%{keyword}%')",
                 ]
             )
 
@@ -450,7 +490,7 @@ class OptimizedSearchService:
                 sql_query = f"""
                     SELECT DISTINCT
                         id,
-                        content,
+                        text,
                         {strategy['similarity']} as similarity,
                         chunk_id,
                         document_id,
@@ -472,14 +512,14 @@ class OptimizedSearchService:
                                     f" AND meta->>'{meta_key}' = '{escaped_value}'"
                                 )
 
-                sql_query += f" LIMIT {max_chunks}"
+                sql_query += f" ORDER BY similarity DESC LIMIT {max_chunks}"
 
                 result = self.session.execute(text(sql_query))
 
                 for row in result:
-                    content_lower = row.content.lower()
+                    content_lower = row.text.lower()
                     keyword_matches = sum(
-                        1 for kw in meaningful_keywords if kw in content_lower
+                        1 for kw in meaningful_keywords if kw.lower() in content_lower
                     )
                     adjusted_similarity = strategy["similarity"] + (
                         keyword_matches * 0.05
@@ -488,10 +528,8 @@ class OptimizedSearchService:
                     all_results.append(
                         SearchResult(
                             id=row.id,
-                            content=row.content,
-                            similarity=min(
-                                adjusted_similarity, 0.5
-                            ),  # Cap at 0.5 for keyword search
+                            content=row.text,
+                            similarity=min(adjusted_similarity, 0.5),
                             chunk_id=row.chunk_id,
                             document_id=row.document_id,
                             meta=row.meta or {},
@@ -517,7 +555,7 @@ class OptimizedSearchService:
     ) -> Optional[SearchResult]:
         """Get a specific chunk by ID."""
         sql_query = """
-            SELECT id, content, chunk_id, document_id, meta
+            SELECT id, text, chunk_id, document_id, meta
             FROM document_chunks
             WHERE chunk_id = :chunk_id AND document_id = :document_id
         """
@@ -530,10 +568,10 @@ class OptimizedSearchService:
         if row:
             return SearchResult(
                 id=row.id,
-                content=row.content,
+                content=row.text,
                 similarity=1.0,
                 chunk_id=row.chunk_id,
-                document_id=row.document_id,
+                document_id=row.document_id,q
                 meta=row.meta,
             )
         return None
@@ -541,7 +579,7 @@ class OptimizedSearchService:
     def get_document_chunks(self, document_id: uuid.UUID) -> List[SearchResult]:
         """Get all chunks for a specific document."""
         sql_query = """
-            SELECT id, content, chunk_id, document_id, meta
+            SELECT id, text, chunk_id, document_id, meta
             FROM document_chunks
             WHERE document_id = :document_id
             ORDER BY chunk_id
@@ -554,7 +592,7 @@ class OptimizedSearchService:
             chunks.append(
                 SearchResult(
                     id=row.id,
-                    content=row.content,
+                    content=row.text,
                     similarity=1.0,
                     chunk_id=row.chunk_id,
                     document_id=row.document_id,

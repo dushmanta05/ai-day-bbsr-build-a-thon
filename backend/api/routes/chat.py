@@ -9,6 +9,7 @@ from services.llm.service import LLMService
 from services.llm.config import get_llm_config
 from services.query_processor import QueryProcessor
 from fastapi.responses import StreamingResponse
+from enums.language import OutputLanguage
 import logging
 import json
 import uuid
@@ -101,6 +102,7 @@ class ChatInput(BaseModel):
     similarity_threshold: float = 0.6
     stream: bool = True
     document_filters: Optional[Dict[str, Any]] = None
+    output_language: OutputLanguage = OutputLanguage.get_default()
 
 
 class ChatResponse(BaseModel):
@@ -394,13 +396,36 @@ async def chat_with_context(
                 ]
                 chat_history_str = "\n".join(chat_history_lines)
 
-        prompt_template = """You are a helpful AI assistant. Analyze the user's question and the provided context to give a natural, humanized response.{history}\n\nUser Question: {question}\n\nAvailable Context:\n{context}\n\nInstructions:\n1. Carefully analyze what the user is asking about\n2. Consider the chat history to understand the context of the conversation\n3. Identify the most relevant information from the context that directly answers their question\n4. Focus only on the parts of the context that are relevant to the query\n5. Ignore any unrelated information in the context\n6. Provide a natural, conversational response as if you're explaining to a friend\n7. Be concise but complete in your answer\n8. If multiple pieces of information are relevant, organize them logically\n\nPlease provide a helpful, natural response:"""
+        language_instruction = OutputLanguage.get_language_prompt_instruction(
+            chat_input.output_language
+        )
+
+        prompt_template = """You are a helpful AI assistant. Analyze the user's question and the provided context to give a natural, humanized response.{history}
+
+User Question: {question}
+
+Available Context:
+{context}
+
+Instructions:
+1. Carefully analyze what the user is asking about
+2. Consider the chat history to understand the context of the conversation
+3. Identify the most relevant information from the context that directly answers their question
+4. Focus only on the parts of the context that are relevant to the query
+5. Ignore any unrelated information in the context
+6. Provide a natural, conversational response as if you're explaining to a friend
+7. Be concise but complete in your answer
+8. If multiple pieces of information are relevant, organize them logically
+9. {language_instruction}
+
+Please provide a helpful, natural response:"""
         prompt = prompt_template.format(
             history=(
                 f"\n\nChat History:\n{chat_history_str}" if chat_history_str else ""
             ),
             question=chat_input.message,
             context=context_str,
+            language_instruction=language_instruction,
         )
 
         if chat_input.stream:

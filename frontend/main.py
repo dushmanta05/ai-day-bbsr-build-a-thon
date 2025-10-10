@@ -67,7 +67,10 @@ def upload_document(file):
 
 
 def chat_with_document(
-    message: str, chat_id: Optional[str] = None, stream: bool = True
+    message: str,
+    chat_id: Optional[str] = None,
+    stream: bool = True,
+    output_language: str = "odia",
 ):
     """Send message to backend chat endpoint"""
     try:
@@ -80,6 +83,7 @@ def chat_with_document(
             "stream": stream,
             "max_context_chunks": 8,
             "similarity_threshold": 0.6,
+            "output_language": output_language,
         }
 
         if stream:
@@ -137,6 +141,8 @@ def main():
         st.session_state.documents_uploaded = []
     if "current_user_id" not in st.session_state:
         st.session_state.current_user_id = str(uuid.uuid4())
+    if "selected_language" not in st.session_state:
+        st.session_state.selected_language = "odia"
 
     with st.sidebar:
         st.header("⚙️ Settings")
@@ -247,6 +253,18 @@ def main():
 
     st.header("💬 Chat with Your Documents")
 
+    col1, col2 = st.columns([3, 1])
+    with col2:
+        language_options = {"odia": "ଓଡ଼ିଆ (Odia)", "english": "English"}
+        selected_language = st.selectbox(
+            "Response Language:",
+            options=list(language_options.keys()),
+            format_func=lambda x: language_options[x],
+            index=0,
+            key="language_selector",
+        )
+        st.session_state.selected_language = selected_language
+
     for message in st.session_state.chat_history:
         with st.chat_message(message["role"]):
             st.write(message["content"])
@@ -268,6 +286,7 @@ def main():
                 user_input,
                 st.session_state.current_chat_id,
                 stream=True,
+                output_language=st.session_state.selected_language,
             ):
                 if success:
                     if response_text:

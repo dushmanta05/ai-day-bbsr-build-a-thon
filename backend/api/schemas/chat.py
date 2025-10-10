@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
+from enums.language import OutputLanguage
 
 
 class ChatInput(BaseModel):
@@ -9,6 +10,7 @@ class ChatInput(BaseModel):
     similarity_threshold: float = 0.6
     stream: bool = True
     document_filters: Optional[Dict[str, Any]] = None
+    output_language: OutputLanguage = OutputLanguage.get_default()
 
 
 class ChatResponse(BaseModel):
